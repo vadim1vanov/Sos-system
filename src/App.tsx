@@ -23,6 +23,13 @@ import { SettingsView } from './components/SettingsView';
 import { SosButton } from './components/SosButton';
 import { ContinuousAudioRecorder, type RecordedAudioChunk } from './lib/audioRecorder';
 import {
+  attachNativeBackButton,
+  clearIncomingAlarmNotification,
+  notifyIncomingAlarm,
+  requestNativePermissions,
+  watchGeoPosition,
+} from './lib/nativeBridge';
+import {
   auth,
   authPersistenceReady,
   googleProvider,
@@ -277,38 +284,38 @@ function MainApp() {
     [showToast]
   );
 
-  // Resume GPS watcher
+  // Request native Android permissions (location & notifications) once signed in
+  useEffect(() => {
+    if (!user) return;
+    void requestNativePermissions();
+  }, [user]);
+
+  // Handle Android hardware back button cleanly
+  useEffect(() => {
+    return attachNativeBackButton(() => {
+      if (pinModalOpen) {
+        setPinModalOpen(false);
+        return true;
+      }
+      if (tab !== 'sos') {
+        setTab('sos');
+        return true;
+      }
+      return false;
+    });
+  }, [pinModalOpen, tab]);
+
+  // Resume GPS watcher (native Capacitor Geolocation on Android, browser API on web)
   useEffect(() => {
     if (!user || simulateRoute) return;
-    if (!('geolocation' in navigator)) {
-      setGpsStatus('denied');
-      return;
-    }
-
     setGpsStatus('watching');
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
+    return watchGeoPosition(
+      (fix) => {
         setGpsStatus('watching');
-        setCurrentFix({
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy: pos.coords.accuracy,
-          heading:
-            typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
-              ? pos.coords.heading
-              : undefined,
-          speed:
-            typeof pos.coords.speed === 'number' && !Number.isNaN(pos.coords.speed)
-              ? pos.coords.speed
-              : undefined,
-          timestamp: pos.timestamp,
-        });
+        setCurrentFix(fix);
       },
-      () => setGpsStatus('denied'),
-      { enableHighAccuracy: true, maximumAge: 3000, timeout: 12000 }
+      () => setGpsStatus('denied')
     );
-
-    return () => navigator.geolocation.clearWatch(watchId);
   }, [user, simulateRoute]);
 
   // Explicit desktop test route simulation
@@ -375,6 +382,18 @@ function MainApp() {
     () => incomingDispatches.find((d) => d.status === 'ringing') || null,
     [incomingDispatches]
   );
+
+  // Sync native high-priority alarm notification on Android when ringing
+  useEffect(() => {
+    if (ringingDispatch) {
+      void notifyIncomingAlarm(
+        `${ringingDispatch.ownerName} (@${ringingDispatch.ownerLogin})`,
+        formatCoords(ringingDispatch.lat, ringingDispatch.lng)
+      );
+    } else {
+      void clearIncomingAlarmNotification();
+    }
+  }, [ringingDispatch?.id]);
 
   const handleGoogleSignIn = async () => {
     setAuthBusy(true);
