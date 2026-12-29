@@ -38,6 +38,9 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Apply red Маяк SOS app icon & notification icon
+        run: node scripts/apply-android-icon.mjs
+
       - name: Add SOS location, microphone, and alarm permissions to AndroidManifest.xml
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
