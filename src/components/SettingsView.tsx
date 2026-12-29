@@ -1,12 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { AtSign, BatteryCharging, Check, Lock, LogOut, Shield, Smartphone, Volume2 } from 'lucide-react';
+import { AtSign, BatteryCharging, Bell, Check, Lock, LogOut, Shield, Smartphone, Volume2 } from 'lucide-react';
 import { alarmAudio } from '../lib/alarmAudio';
 import { generateSalt, hashPin, isValidPinFormat } from '../lib/crypto';
 import {
   getNativeMonitorStatus,
   isNativeApp,
   openFullScreenIntentSettings,
+  openNotificationSettings,
   requestBatteryOptimizationExemption,
+  scheduleNativeTestAlarm,
+  triggerNativePollNow,
   type NativeMonitorStatus,
 } from '../lib/nativeBridge';
 import type { UserProfile, UserSettings } from '../types';
@@ -45,6 +48,7 @@ export function SettingsView({
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [nativeStatus, setNativeStatus] = useState<NativeMonitorStatus | null>(null);
+  const [testNotice, setTestNotice] = useState('');
   const nativeMode = isNativeApp();
 
   useEffect(() => {
@@ -58,11 +62,13 @@ export function SettingsView({
         .catch(() => {});
     };
     refresh();
+    const timer = window.setInterval(refresh, 3000);
     const onFocus = () => refresh();
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onFocus);
     return () => {
       active = false;
+      window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onFocus);
     };
@@ -292,14 +298,39 @@ export function SettingsView({
 
         {nativeMode && (
           <div className="lg:col-span-2 bg-surface border border-line rounded-3xl p-6 space-y-4">
-            <div className="flex items-center gap-2 text-lg font-bold text-ink">
-              <Smartphone className="w-5 h-5 text-ink" />
-              Приём тревоги при закрытом приложении
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-lg font-bold text-ink">
+                <Smartphone className="w-5 h-5 text-ink" />
+                Приём тревоги при закрытом приложении
+              </div>
+              <span
+                className={`text-xs font-semibold ${
+                  nativeStatus?.running ? 'text-safe' : 'text-signal'
+                }`}
+              >
+                {nativeStatus?.running ? 'Сервис работает' : 'Сервис остановлен'}
+              </span>
             </div>
-            <p className="text-sm text-muted leading-relaxed">
-              Чтобы сигнал и сирена приходили даже после закрытия приложения, отключите экономию батареи для «Маяк SOS» и разрешите показ поверх экрана блокировки.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+            {nativeStatus?.lastStatus && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-canvas border border-line text-xs font-mono text-muted break-words">
+                {nativeStatus.lastStatus}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  await openNotificationSettings();
+                  const next = await getNativeMonitorStatus();
+                  if (next) setNativeStatus(next);
+                }}
+                className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-canvas border border-line text-sm font-semibold text-ink hover:bg-line/60 transition-colors cursor-pointer"
+              >
+                <Bell className={`w-4 h-4 ${nativeStatus?.notificationsEnabled !== false ? 'text-safe' : 'text-signal'}`} />
+                {nativeStatus?.notificationsEnabled === false ? 'Включить уведомления' : 'Уведомления ОК'}
+              </button>
               <button
                 type="button"
                 onClick={async () => {
@@ -310,7 +341,7 @@ export function SettingsView({
                 className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-canvas border border-line text-sm font-semibold text-ink hover:bg-line/60 transition-colors cursor-pointer"
               >
                 <BatteryCharging className={`w-4 h-4 ${nativeStatus?.ignoringBattery ? 'text-safe' : 'text-signal'}`} />
-                {nativeStatus?.ignoringBattery ? 'Батарея без ограничений' : 'Отключить экономию батареи'}
+                {nativeStatus?.ignoringBattery ? 'Батарея ОК' : 'Батарея: разрешить'}
               </button>
               <button
                 type="button"
@@ -322,9 +353,39 @@ export function SettingsView({
                 className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-canvas border border-line text-sm font-semibold text-ink hover:bg-line/60 transition-colors cursor-pointer"
               >
                 <Shield className={`w-4 h-4 ${nativeStatus?.canFullScreen !== false ? 'text-safe' : 'text-signal'}`} />
-                {nativeStatus?.canFullScreen === false ? 'Разрешить поверх блокировки' : 'Экран блокировки настроен'}
+                {nativeStatus?.canFullScreen === false ? 'Поверх блокировки' : 'Блокировка ОК'}
               </button>
             </div>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  setTestNotice('');
+                  const ok = await scheduleNativeTestAlarm(5);
+                  setTestNotice(
+                    ok
+                      ? 'Смахните приложение прямо сейчас — через 5 секунд должна сработать тревога.'
+                      : 'Не удалось запустить тест (обновите APK).'
+                  );
+                }}
+                className="h-10 px-4 rounded-xl bg-signal text-white text-sm font-semibold hover:bg-signal-dark transition-colors cursor-pointer"
+              >
+                Тест при закрытом (5 с)
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await triggerNativePollNow();
+                  const next = await getNativeMonitorStatus();
+                  if (next) setNativeStatus(next);
+                }}
+                className="h-10 px-4 rounded-xl bg-canvas border border-line text-ink text-sm font-semibold hover:bg-line/60 transition-colors cursor-pointer"
+              >
+                Проверить связь
+              </button>
+            </div>
+            {testNotice && <p className="text-xs font-semibold text-ink">{testNotice}</p>}
           </div>
         )}
 

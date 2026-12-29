@@ -73,6 +73,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         SosMonitorService.setAppInForeground(false);
+        SosMonitorService.requestImmediatePoll(this);
         super.onPause();
     }
 }`
@@ -90,6 +91,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -111,6 +113,7 @@ public class SosMonitorPlugin extends Plugin {
         boolean soundEnabled = call.getBoolean("soundEnabled", true);
 
         if (projectId.isEmpty() || apiKey.isEmpty() || uid.isEmpty() || refreshToken.isEmpty()) {
+            SosMonitorService.recordStatus(getContext(), "ERR: Нет данных входа (uid/refreshToken)");
             call.reject("Missing Firebase credentials for SOS monitor");
             return;
         }
@@ -126,13 +129,15 @@ public class SosMonitorPlugin extends Plugin {
             .putString(SosMonitorService.KEY_REFRESH_TOKEN, refreshToken)
             .putLong(SosMonitorService.KEY_TOKEN_EXPIRES_AT, System.currentTimeMillis() + 50L * 60L * 1000L)
             .putBoolean(SosMonitorService.KEY_SOUND_ENABLED, soundEnabled)
-            .apply();
+            .putString(SosMonitorService.KEY_LAST_STATUS, "Запуск сервиса...")
+            .commit();
 
         try {
             Intent intent = new Intent(ctx, SosMonitorService.class);
+            intent.setAction(SosMonitorService.ACTION_START);
             ContextCompat.startForegroundService(ctx, intent);
-        } catch (Exception ignored) {
-            // Android 12+ may defer service launch if app is not yet foreground
+        } catch (Exception e) {
+            SosMonitorService.recordStatus(ctx, "ERR start: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
 
         call.resolve();
@@ -158,7 +163,18 @@ public class SosMonitorPlugin extends Plugin {
         if (soundEnabled != null) {
             editor.putBoolean(SosMonitorService.KEY_SOUND_ENABLED, soundEnabled);
         }
-        editor.apply();
+        editor.commit();
+
+        // Ensure service stays started even after token refresh
+        if (!SosMonitorService.isServiceRunning() && SosMonitorService.hasCredentials(ctx)) {
+            try {
+                Intent intent = new Intent(ctx, SosMonitorService.class);
+                intent.setAction(SosMonitorService.ACTION_START);
+                ContextCompat.startForegroundService(ctx, intent);
+            } catch (Exception e) {
+                SosMonitorService.recordStatus(ctx, "ERR restart: " + e.getClass().getSimpleName());
+            }
+        }
 
         call.resolve();
     }
@@ -182,10 +198,34 @@ public class SosMonitorPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void scheduleTestAlarm(PluginCall call) {
+        int delaySeconds = call.getInt("delaySeconds", 5);
+        Context ctx = getContext();
+        try {
+            Intent intent = new Intent(ctx, SosMonitorService.class);
+            intent.setAction(SosMonitorService.ACTION_TEST_ALARM);
+            intent.putExtra("delaySeconds", Math.max(1, Math.min(30, delaySeconds)));
+            ContextCompat.startForegroundService(ctx, intent);
+            call.resolve();
+        } catch (Exception e) {
+            SosMonitorService.recordStatus(ctx, "ERR test: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            call.reject("Failed to schedule test alarm: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pollNow(PluginCall call) {
+        SosMonitorService.requestImmediatePoll(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         Context ctx = getContext();
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         boolean ignoringBattery = pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+
+        boolean notificationsEnabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
 
         boolean canFullScreen = true;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -195,10 +235,15 @@ public class SosMonitorPlugin extends Plugin {
             }
         }
 
+        SharedPreferences prefs = ctx.getSharedPreferences(SosMonitorService.PREFS_NAME, Context.MODE_PRIVATE);
         JSObject ret = new JSObject();
         ret.put("running", SosMonitorService.isServiceRunning());
+        ret.put("hasCredentials", SosMonitorService.hasCredentials(ctx));
         ret.put("ignoringBattery", ignoringBattery);
+        ret.put("notificationsEnabled", notificationsEnabled);
         ret.put("canFullScreen", canFullScreen);
+        ret.put("lastStatus", prefs.getString(SosMonitorService.KEY_LAST_STATUS, "Ещё не запускался"));
+        ret.put("lastPollAt", prefs.getLong(SosMonitorService.KEY_LAST_POLL_AT, 0L));
         call.resolve(ret);
     }
 
@@ -227,6 +272,19 @@ public class SosMonitorPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("ignoring", ignoring);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
     }
 
     @PluginMethod
@@ -280,6 +338,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -299,18 +359,25 @@ public class SosMonitorService extends Service {
     public static final String KEY_REFRESH_TOKEN = "refresh_token";
     public static final String KEY_TOKEN_EXPIRES_AT = "token_expires_at";
     public static final String KEY_SOUND_ENABLED = "sound_enabled";
+    public static final String KEY_LAST_STATUS = "last_status";
+    public static final String KEY_LAST_POLL_AT = "last_poll_at";
     private static final String KEY_ALERTED_IDS = "alerted_dispatch_ids";
+
+    public static final String ACTION_START = "com.biramessenger.mayaksos.ACTION_START";
+    public static final String ACTION_POLL_NOW = "com.biramessenger.mayaksos.ACTION_POLL_NOW";
+    public static final String ACTION_TEST_ALARM = "com.biramessenger.mayaksos.ACTION_TEST_ALARM";
 
     private static final String CHANNEL_MONITOR_ID = "sos_monitor_bg";
     private static final String CHANNEL_ALARM_ID = "sos_alarm_critical";
     private static final int MONITOR_NOTIF_ID = 911000;
     private static final int ALARM_NOTIF_ID = 911001;
-    private static final long POLL_INTERVAL_SECONDS = 12L;
+    private static final long POLL_INTERVAL_SECONDS = 8L;
 
     private static volatile boolean appInForeground = false;
     private static volatile boolean serviceRunning = false;
     private static volatile MediaPlayer alarmPlayer = null;
     private static volatile Vibrator activeVibrator = null;
+    private static volatile SosMonitorService instance = null;
 
     private ScheduledExecutorService executor;
 
@@ -320,6 +387,47 @@ public class SosMonitorService extends Service {
 
     public static boolean isServiceRunning() {
         return serviceRunning;
+    }
+
+    public static void requestImmediatePoll(Context context) {
+        SosMonitorService svc = instance;
+        if (svc != null && svc.executor != null && !svc.executor.isShutdown()) {
+            svc.executor.execute(() -> {
+                Context appCtx = svc.getApplicationContext();
+                if (!hasCredentials(appCtx)) return;
+                try {
+                    svc.pollFirestore(false);
+                } catch (Exception e) {
+                    recordStatus(appCtx, "ERR poll: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            });
+            return;
+        }
+        if (hasCredentials(context)) {
+            try {
+                Intent intent = new Intent(context, SosMonitorService.class);
+                intent.setAction(ACTION_POLL_NOW);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent);
+                } else {
+                    context.startService(intent);
+                }
+            } catch (Exception e) {
+                recordStatus(context, "ERR bg-wake: " + e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    public static void recordStatus(Context context, String msg) {
+        try {
+            String time = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_LAST_STATUS, "[" + time + "] " + msg)
+                .putLong(KEY_LAST_POLL_AT, System.currentTimeMillis())
+                .commit();
+        } catch (Exception ignored) {
+        }
     }
 
     public static boolean hasCredentials(Context context) {
@@ -332,7 +440,7 @@ public class SosMonitorService extends Service {
 
     public static void clearCredentials(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().clear().apply();
+        prefs.edit().clear().commit();
     }
 
     public static synchronized void stopNativeAlarm(Context context) {
@@ -363,56 +471,108 @@ public class SosMonitorService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        instance = this;
         ensureChannels();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        instance = this;
+        String action = intent != null ? intent.getAction() : ACTION_START;
+
+        // Always satisfy startForeground contract first
+        if (!startForegroundCompat()) {
+            serviceRunning = false;
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_TEST_ALARM.equals(action)) {
+            int delaySeconds = intent != null ? intent.getIntExtra("delaySeconds", 5) : 5;
+            ensureExecutor();
+            recordStatus(this, "Тест тревоги через " + delaySeconds + " с...");
+            executor.schedule(
+                () -> triggerCriticalAlarm("Тестовая тревога (@test)", "55.75580, 37.61730", true),
+                delaySeconds,
+                TimeUnit.SECONDS
+            );
+            return START_STICKY;
+        }
+
         if (!hasCredentials(this)) {
+            recordStatus(this, "Остановлен: нет токена входа");
             serviceRunning = false;
             stopSelf();
             return START_NOT_STICKY;
         }
 
         serviceRunning = true;
-        startForegroundCompat();
+        ensureExecutor();
 
-        if (executor == null || executor.isShutdown()) {
-            executor = Executors.newSingleThreadScheduledExecutor();
-            executor.scheduleWithFixedDelay(
-                this::safePollTick,
-                2L,
-                POLL_INTERVAL_SECONDS,
-                TimeUnit.SECONDS
-            );
+        if (ACTION_POLL_NOW.equals(action)) {
+            executor.execute(this::safePollTick);
+        } else {
+            recordStatus(this, "Сервис запущен");
+            // Perform one initial verification poll even if foregrounded so user sees real HTTP result
+            executor.execute(() -> {
+                try {
+                    pollFirestore(true);
+                } catch (Exception e) {
+                    recordStatus(this, "ERR init: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+                }
+            });
         }
 
         return START_STICKY;
     }
 
+    private void ensureExecutor() {
+        if (executor == null || executor.isShutdown()) {
+            executor = Executors.newSingleThreadScheduledExecutor();
+            executor.scheduleWithFixedDelay(
+                this::safePollTick,
+                POLL_INTERVAL_SECONDS,
+                POLL_INTERVAL_SECONDS,
+                TimeUnit.SECONDS
+            );
+        }
+    }
+
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         appInForeground = false;
+        recordStatus(this, "Приложение закрыто, мониторинг активен");
         if (hasCredentials(this)) {
-            try {
-                Intent restartIntent = new Intent(getApplicationContext(), SosMonitorService.class);
-                int pendingFlags = PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE;
-                PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? PendingIntent.getForegroundService(getApplicationContext(), 911010, restartIntent, pendingFlags)
-                    : PendingIntent.getService(getApplicationContext(), 911010, restartIntent, pendingFlags);
-                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
-                if (am != null) {
-                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1500L, pi);
-                }
-            } catch (Exception ignored) {
-            }
+            scheduleRestartAlarm(1500L);
         }
         super.onTaskRemoved(rootIntent);
+    }
+
+    private void scheduleRestartAlarm(long delayMs) {
+        try {
+            Intent restartIntent = new Intent(getApplicationContext(), SosMonitorService.class);
+            restartIntent.setAction(ACTION_POLL_NOW);
+            int pendingFlags = PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent pi = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? PendingIntent.getForegroundService(getApplicationContext(), 911010, restartIntent, pendingFlags)
+                : PendingIntent.getService(getApplicationContext(), 911010, restartIntent, pendingFlags);
+            AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                am.setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + delayMs,
+                    pi
+                );
+            }
+        } catch (Exception e) {
+            recordStatus(this, "ERR alarm: " + e.getClass().getSimpleName());
+        }
     }
 
     @Override
     public void onDestroy() {
         serviceRunning = false;
+        if (instance == this) instance = null;
         if (executor != null) {
             executor.shutdownNow();
             executor = null;
@@ -425,7 +585,7 @@ public class SosMonitorService extends Service {
         return null;
     }
 
-    private void startForegroundCompat() {
+    private boolean startForegroundCompat() {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pendingOpen = PendingIntent.getActivity(
@@ -446,10 +606,22 @@ public class SosMonitorService extends Service {
             .setContentIntent(pendingOpen)
             .build();
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(MONITOR_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(MONITOR_NOTIF_ID, notif);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(MONITOR_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(MONITOR_NOTIF_ID, notif);
+            }
+            return true;
+        } catch (Exception e) {
+            recordStatus(this, "ERR fgs: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+            try {
+                startForeground(MONITOR_NOTIF_ID, notif);
+                return true;
+            } catch (Exception e2) {
+                recordStatus(this, "ERR fgs2: " + e2.getClass().getSimpleName() + ": " + e2.getMessage());
+                return false;
+            }
         }
     }
 
@@ -489,13 +661,13 @@ public class SosMonitorService extends Service {
         if (appInForeground) return;
         if (!hasCredentials(this)) return;
         try {
-            pollFirestore();
-        } catch (Exception ignored) {
-            // Network glitches retry automatically on next tick
+            pollFirestore(false);
+        } catch (Exception e) {
+            recordStatus(this, "ERR poll: " + e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 
-    private void pollFirestore() throws Exception {
+    private void pollFirestore(boolean checkOnly) throws Exception {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String projectId = prefs.getString(KEY_PROJECT_ID, "");
         String databaseId = prefs.getString(KEY_DATABASE_ID, "(default)");
@@ -511,13 +683,16 @@ public class SosMonitorService extends Service {
                 idToken = refreshed;
             }
         }
-        if (idToken.isEmpty()) return;
+        if (idToken.isEmpty()) {
+            recordStatus(this, "ERR: Не удалось обновить токен");
+            return;
+        }
 
-        int statusCode = executeQuery(prefs, projectId, databaseId, uid, idToken);
+        int statusCode = executeQuery(prefs, projectId, databaseId, uid, idToken, checkOnly);
         if (statusCode == 401 || statusCode == 403) {
             String refreshed = refreshFirebaseToken(prefs, apiKey, prefs.getString(KEY_REFRESH_TOKEN, ""));
             if (refreshed != null) {
-                executeQuery(prefs, projectId, databaseId, uid, refreshed);
+                executeQuery(prefs, projectId, databaseId, uid, refreshed, checkOnly);
             }
         }
     }
@@ -539,7 +714,12 @@ public class SosMonitorService extends Service {
                 os.write(body.getBytes(StandardCharsets.UTF_8));
             }
 
-            if (conn.getResponseCode() != 200) return null;
+            int code = conn.getResponseCode();
+            if (code != 200) {
+                String err = readStreamSafe(conn.getErrorStream());
+                recordStatus(this, "ERR token HTTP " + code + " " + shorten(err));
+                return null;
+            }
             String resp = readStream(conn.getInputStream());
             JSONObject json = new JSONObject(resp);
             String newIdToken = json.optString("id_token", "");
@@ -551,9 +731,10 @@ public class SosMonitorService extends Service {
                 .putString(KEY_ID_TOKEN, newIdToken)
                 .putString(KEY_REFRESH_TOKEN, newRefresh)
                 .putLong(KEY_TOKEN_EXPIRES_AT, System.currentTimeMillis() + expiresInSec * 1000L)
-                .apply();
+                .commit();
             return newIdToken;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            recordStatus(this, "ERR token: " + e.getClass().getSimpleName());
             return null;
         } finally {
             if (conn != null) conn.disconnect();
@@ -565,7 +746,8 @@ public class SosMonitorService extends Service {
         String projectId,
         String databaseId,
         String uid,
-        String idToken
+        String idToken,
+        boolean checkOnly
     ) throws Exception {
         String encodedDb = URLEncoder.encode(databaseId, StandardCharsets.UTF_8.name());
         URL url = new URL("https://firestore.googleapis.com/v1/projects/" + projectId + "/databases/" + encodedDb + "/documents:runQuery");
@@ -598,20 +780,25 @@ public class SosMonitorService extends Service {
             }
 
             int code = conn.getResponseCode();
-            if (code != 200) return code;
+            if (code != 200) {
+                String err = readStreamSafe(conn.getErrorStream());
+                recordStatus(this, "HTTP " + code + " " + shorten(err));
+                return code;
+            }
 
             String response = readStream(conn.getInputStream());
-            handleQueryResults(prefs, response);
+            handleQueryResults(prefs, response, checkOnly);
             return 200;
         } finally {
             conn.disconnect();
         }
     }
 
-    private void handleQueryResults(SharedPreferences prefs, String response) throws Exception {
+    private void handleQueryResults(SharedPreferences prefs, String response, boolean checkOnly) throws Exception {
         JSONArray rows = new JSONArray(response);
         Set<String> prevAlerted = new HashSet<>(prefs.getStringSet(KEY_ALERTED_IDS, new HashSet<>()));
         Set<String> activeRingingIds = new HashSet<>();
+        int totalDocs = 0;
 
         String newDispatchId = null;
         String newSender = null;
@@ -622,6 +809,7 @@ public class SosMonitorService extends Service {
             if (row == null) continue;
             JSONObject doc = row.optJSONObject("document");
             if (doc == null) continue;
+            totalDocs++;
             JSONObject fields = doc.optJSONObject("fields");
             if (fields == null) continue;
 
@@ -646,18 +834,21 @@ public class SosMonitorService extends Service {
             }
         }
 
+        recordStatus(this, "OK (HTTP 200), записей: " + totalDocs + ", активных: " + activeRingingIds.size());
+
+        if (checkOnly) return;
+
         if (activeRingingIds.isEmpty()) {
             stopNativeAlarm(this);
-            // Keep alerted history trimmed when nothing is ringing
             if (prevAlerted.size() > 50) {
-                prefs.edit().putStringSet(KEY_ALERTED_IDS, new HashSet<>()).apply();
+                prefs.edit().putStringSet(KEY_ALERTED_IDS, new HashSet<>()).commit();
             }
             return;
         }
 
         if (newDispatchId != null) {
             prevAlerted.add(newDispatchId);
-            prefs.edit().putStringSet(KEY_ALERTED_IDS, prevAlerted).apply();
+            prefs.edit().putStringSet(KEY_ALERTED_IDS, prevAlerted).commit();
             boolean soundEnabled = prefs.getBoolean(KEY_SOUND_ENABLED, true);
             triggerCriticalAlarm(newSender, newCoords, soundEnabled);
         }
@@ -696,7 +887,7 @@ public class SosMonitorService extends Service {
             .setContentText("Координаты: " + coords + " — нажмите, чтобы открыть карту")
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(true)
             .setFullScreenIntent(fullScreenPi, true)
@@ -713,6 +904,8 @@ public class SosMonitorService extends Service {
         }
         startVibrationLoop();
 
+        recordStatus(this, "ТРЕВОГА отправлена: " + sender);
+
         try {
             startActivity(launchIntent);
         } catch (Exception ignored) {
@@ -724,6 +917,7 @@ public class SosMonitorService extends Service {
         try {
             Uri uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+            if (uri == null) uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
             if (uri == null) return;
 
             MediaPlayer mp = new MediaPlayer();
@@ -738,7 +932,8 @@ public class SosMonitorService extends Service {
             mp.prepare();
             mp.start();
             alarmPlayer = mp;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            recordStatus(this, "ERR sound: " + e.getClass().getSimpleName());
             alarmPlayer = null;
         }
     }
@@ -774,6 +969,21 @@ public class SosMonitorService extends Service {
         return 0.0;
     }
 
+    private static String shorten(String raw) {
+        if (raw == null) return "";
+        String clean = raw.replaceAll("\\s+", " ").trim();
+        return clean.length() > 90 ? clean.substring(0, 90) : clean;
+    }
+
+    private static String readStreamSafe(InputStream is) {
+        if (is == null) return "";
+        try {
+            return readStream(is);
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     private static String readStream(InputStream is) throws Exception {
         StringBuilder sb = new StringBuilder();
         try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
@@ -807,8 +1017,11 @@ public class SosBootReceiver extends BroadcastReceiver {
         }
         if (!SosMonitorService.hasCredentials(context)) return;
         try {
-            ContextCompat.startForegroundService(context, new Intent(context, SosMonitorService.class));
-        } catch (Exception ignored) {
+            Intent svc = new Intent(context, SosMonitorService.class);
+            svc.setAction(SosMonitorService.ACTION_START);
+            ContextCompat.startForegroundService(context, svc);
+        } catch (Exception e) {
+            SosMonitorService.recordStatus(context, "ERR boot: " + e.getClass().getSimpleName());
         }
     }
 }`
@@ -845,7 +1058,6 @@ if (missingPerms) {
   xml = xml.replace('<application', `${missingPerms}\n\n    <application`);
 }
 
-// Allow MainActivity to appear over lock screen and turn it on for incoming SOS calls
 if (!xml.includes('android:showWhenLocked=')) {
   xml = xml.replace(
     'android:name=".MainActivity"',
@@ -853,7 +1065,6 @@ if (!xml.includes('android:showWhenLocked=')) {
   );
 }
 
-// Register SosMonitorService with stopWithTask="false" so swiping app away keeps monitoring alive
 if (!xml.includes('.SosMonitorService')) {
   const serviceXml = `        <service
             android:name=".SosMonitorService"
@@ -880,4 +1091,4 @@ if (!xml.includes('.SosMonitorService')) {
 }
 
 fs.writeFileSync(manifestPath, xml, 'utf8');
-console.log(`Installed native SOS background monitor for package ${pkg}`);
+console.log(`Installed native SOS background monitor (with diagnostics & self-test) for package ${pkg}`);

@@ -27,11 +27,18 @@ interface SosMonitorPluginInterface {
   stopAlarm(): Promise<void>;
   getStatus(): Promise<{
     running: boolean;
+    hasCredentials?: boolean;
     ignoringBattery: boolean;
+    notificationsEnabled?: boolean;
     canFullScreen: boolean;
+    lastStatus?: string;
+    lastPollAt?: number;
   }>;
   openBatterySettings(): Promise<{ ignoring: boolean }>;
+  openNotificationSettings(): Promise<void>;
   openFullScreenSettings(): Promise<void>;
+  scheduleTestAlarm(options: { delaySeconds: number }): Promise<void>;
+  pollNow(): Promise<void>;
 }
 
 const SosMonitor = registerPlugin<SosMonitorPluginInterface>('SosMonitor');
@@ -39,8 +46,12 @@ let monitorStartedForUid: string | null = null;
 
 export interface NativeMonitorStatus {
   running: boolean;
+  hasCredentials?: boolean;
   ignoringBattery: boolean;
+  notificationsEnabled?: boolean;
   canFullScreen: boolean;
+  lastStatus?: string;
+  lastPollAt?: number;
 }
 
 export function isNativeApp(): boolean {
@@ -133,6 +144,34 @@ export async function openFullScreenIntentSettings(): Promise<void> {
   if (!isNativeApp()) return;
   try {
     await SosMonitor.openFullScreenSettings();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function openNotificationSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await SosMonitor.openNotificationSettings();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function scheduleNativeTestAlarm(delaySeconds = 5): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    await SosMonitor.scheduleTestAlarm({ delaySeconds });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function triggerNativePollNow(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await SosMonitor.pollNow();
   } catch {
     // Ignore
   }
