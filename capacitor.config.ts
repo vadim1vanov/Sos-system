@@ -9,6 +9,11 @@ const config: CapacitorConfig = {
     cleartext: false,
   },
   plugins: {
+    SystemBars: {
+      insetsHandling: 'css',
+      initialViewportFitValueHint: 'cover',
+      style: 'LIGHT',
+    },
     LocalNotifications: {
       smallIcon: 'ic_stat_mayak',
       iconColor: '#D92D20',

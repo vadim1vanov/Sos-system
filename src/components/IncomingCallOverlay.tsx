@@ -55,7 +55,7 @@ export function IncomingCallOverlay({
 
   return (
     <div
-      className="fixed inset-0 z-[1000] bg-signal text-white flex flex-col justify-between p-6 md:p-10 select-none"
+      className="fixed inset-0 z-[1000] bg-signal text-white flex flex-col justify-between px-6 md:px-10 overlay-safe-pad select-none"
       role="alertdialog"
       aria-modal="true"
       aria-label="Входящий звонок тревоги"

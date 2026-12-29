@@ -551,8 +551,8 @@ function MainApp() {
   return (
     <div className="min-h-screen bg-canvas text-ink flex flex-col">
       {/* Minimal clean top bar */}
-      <header className="sticky top-0 z-40 h-14 bg-surface/95 backdrop-blur-md border-b border-line">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 pt-safe bg-surface/95 backdrop-blur-md border-b border-line">
+        <div className="max-w-7xl mx-auto h-14 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           <button
             type="button"
             onClick={handleLogoTap}
