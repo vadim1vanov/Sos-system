@@ -1,0 +1,526 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidLogin(login) {
+      return login is string && login.size() >= 3 && login.size() <= 24 && login.matches('^[a-z0-9_]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function pairId(a, b) {
+      return a < b ? a + '__' + b : b + '__' + a;
+    }
+
+    function isAcceptedContact(a, b) {
+      return isSignedIn()
+        && a != b
+        && exists(/databases/$(database)/documents/contactRequests/$(pairId(a, b)))
+        && get(/databases/$(database)/documents/contactRequests/$(pairId(a, b))).data.status == 'accepted';
+    }
+
+    function isValidLat(v) {
+      return v is number && v >= -90 && v <= 90;
+    }
+
+    function isValidLng(v) {
+      return v is number && v >= -180 && v <= 180;
+    }
+
+    function isValidAcc(v) {
+      return v is number && v >= 0 && v <= 100000;
+    }
+
+    function isValidOptionalHeading(data) {
+      return !('heading' in data) || (data.heading is number && data.heading >= 0 && data.heading <= 360);
+    }
+
+    function isValidOptionalSpeed(data) {
+      return !('speed' in data) || (data.speed is number && data.speed >= 0 && data.speed <= 500);
+    }
+
+    function isValidOptionalBattery(data) {
+      return !('batteryLevel' in data) || (data.batteryLevel is number && data.batteryLevel >= 0 && data.batteryLevel <= 100);
+    }
+
+    function isValidUsernameEntry(data, login) {
+      return data.keys().hasAll(['ownerId', 'login', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'login', 'displayName', 'createdAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.login == login
+        && isValidLogin(data.login)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'login', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'login', 'displayName', 'createdAt', 'updatedAt'])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidLogin(data.login)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'pinHash', 'pinSalt', 'duressPinHash',
+          'holdSeconds', 'alarmSoundEnabled', 'updateIntervalSec', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'pinHash', 'pinSalt', 'duressPinHash',
+          'holdSeconds', 'alarmSoundEnabled', 'updateIntervalSec', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-f0-9]{64}$')
+        && data.pinSalt is string && data.pinSalt.size() == 32 && data.pinSalt.matches('^[a-f0-9]{32}$')
+        && data.duressPinHash is string && data.duressPinHash.size() <= 64
+        && (data.duressPinHash == '' || data.duressPinHash.matches('^[a-f0-9]{64}$'))
+        && data.holdSeconds in [0, 1.5, 3]
+        && data.alarmSoundEnabled is bool
+        && data.updateIntervalSec in [3, 5, 10]
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidContactRequest(data, docId) {
+      return data.keys().hasAll([
+          'fromUid', 'fromLogin', 'fromName',
+          'toUid', 'toLogin', 'toName',
+          'memberUids', 'status',
+          'fromAlarmEnabled', 'toAlarmEnabled',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fromUid', 'fromLogin', 'fromName',
+          'toUid', 'toLogin', 'toName',
+          'memberUids', 'status',
+          'fromAlarmEnabled', 'toAlarmEnabled',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.fromUid != data.toUid
+        && docId == pairId(data.fromUid, data.toUid)
+        && isValidLogin(data.fromLogin)
+        && isValidLogin(data.toLogin)
+        && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80
+        && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 80
+        && data.memberUids is list
+        && data.memberUids.size() == 2
+        && data.memberUids.hasAll([data.fromUid, data.toUid])
+        && data.status in ['pending', 'accepted', 'declined']
+        && data.fromAlarmEnabled is bool
+        && data.toAlarmEnabled is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAlertSession(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'ownerLogin', 'status', 'duressTriggered', 'isSimulated',
+          'lat', 'lng', 'accuracy', 'notifiedCount', 'audioCount', 'startedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'ownerName', 'ownerLogin', 'status', 'duressTriggered', 'isSimulated',
+          'lat', 'lng', 'accuracy', 'heading', 'speed', 'batteryLevel',
+          'notifiedCount', 'audioCount', 'startedAt', 'updatedAt', 'endedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.ownerLogin is string && data.ownerLogin.size() <= 24
+        && data.status in ['active', 'resolved']
+        && data.duressTriggered is bool
+        && data.isSimulated is bool
+        && isValidLat(data.lat)
+        && isValidLng(data.lng)
+        && isValidAcc(data.accuracy)
+        && isValidOptionalHeading(data)
+        && isValidOptionalSpeed(data)
+        && isValidOptionalBattery(data)
+        && data.notifiedCount is number && data.notifiedCount >= 0 && data.notifiedCount <= 50
+        && data.audioCount is number && data.audioCount >= 0 && data.audioCount <= 1000
+        && data.startedAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    function isValidTrailPoint(data) {
+      return data.keys().hasAll(['ownerId', 'lat', 'lng', 'accuracy', 'recordedAt'])
+        && data.keys().hasOnly(['ownerId', 'lat', 'lng', 'accuracy', 'recordedAt'])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidLat(data.lat)
+        && isValidLng(data.lng)
+        && isValidAcc(data.accuracy)
+        && data.recordedAt is timestamp && data.recordedAt == request.time;
+    }
+
+    function isValidAudioChunk(data, alertId) {
+      return data.keys().hasAll([
+          'ownerId', 'alertId', 'chunkIndex', 'mimeType', 'durationSec', 'audioData', 'recordedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'alertId', 'chunkIndex', 'mimeType', 'durationSec', 'audioData', 'recordedAt'
+        ])
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.alertId == alertId
+        && isValidId(data.alertId)
+        && data.chunkIndex is number && data.chunkIndex >= 1 && data.chunkIndex <= 2000
+        && data.mimeType is string && data.mimeType.size() >= 5 && data.mimeType.size() <= 80
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 180
+        && data.audioData is string && data.audioData.size() >= 10 && data.audioData.size() <= 900000
+        && data.recordedAt is timestamp && data.recordedAt == request.time;
+    }
+
+    function isValidReadReceipt(data, readerUid) {
+      return data.keys().hasAll(['readerUid', 'readerLogin', 'listenedAt'])
+        && data.keys().hasOnly(['readerUid', 'readerLogin', 'listenedAt'])
+        && data.readerUid == readerUid
+        && data.readerUid == request.auth.uid
+        && isValidId(data.readerUid)
+        && data.readerLogin is string && data.readerLogin.size() <= 24
+        && data.listenedAt is timestamp && data.listenedAt == request.time;
+    }
+
+    function isValidAlertDispatch(data) {
+      return data.keys().hasAll([
+          'ownerId', 'ownerName', 'ownerLogin', 'alertId',
+          'recipientUid', 'recipientLogin', 'recipientName',
+          'status', 'duressTriggered', 'isSimulated',
+          'lat', 'lng', 'accuracy', 'startedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'ownerName', 'ownerLogin', 'alertId',
+          'recipientUid', 'recipientLogin', 'recipientName',
+          'status', 'duressTriggered', 'isSimulated',
+          'lat', 'lng', 'accuracy', 'heading', 'speed',
+          'startedAt', 'updatedAt', 'acknowledgedAt', 'endedAt'
+        ])
+        && isValidId(data.ownerId)
+        && isValidId(data.alertId)
+        && isValidId(data.recipientUid)
+        && data.ownerId != data.recipientUid
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80
+        && data.ownerLogin is string && data.ownerLogin.size() <= 24
+        && data.recipientLogin is string && data.recipientLogin.size() <= 24
+        && data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 80
+        && data.status in ['ringing', 'acknowledged', 'ended']
+        && data.duressTriggered is bool
+        && data.isSimulated is bool
+        && isValidLat(data.lat)
+        && isValidLng(data.lng)
+        && isValidAcc(data.accuracy)
+        && isValidOptionalHeading(data)
+        && isValidOptionalSpeed(data)
+        && data.startedAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && (!('acknowledgedAt' in data) || data.acknowledgedAt is timestamp)
+        && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    // 1. Unique @login registry (exact lookup only, no scraping)
+    match /usernames/{login} {
+      allow get: if isSignedIn() && isValidLogin(login);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidLogin(login)
+        && isValidUsernameEntry(incoming(), login);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidLogin(login) && existing().ownerId == request.auth.uid;
+    }
+
+    // 2. Private user profile
+    match /users/{userId}/profile/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && docId == 'main';
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'main'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'main'
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().login == existing().login
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 3. Private user settings (PIN hash, hold mode, recording prefs)
+    match /users/{userId}/private/{docId} {
+      allow get: if isOwner(userId) && isValidId(userId) && docId == 'settings';
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'settings'
+        && isValidUserSettings(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && docId == 'settings'
+        && isValidUserSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'pinHash', 'pinSalt', 'duressPinHash', 'holdSeconds',
+          'alarmSoundEnabled', 'updateIntervalSec', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(userId) && docId == 'settings';
+    }
+
+    // 4. Mutual contact requests & accepted relationships
+    match /contactRequests/{docId} {
+      allow get: if isSignedIn()
+        && isValidId(docId)
+        && (
+          (resource == null && docId.split('__').size() == 2 && request.auth.uid in docId.split('__'))
+          || (resource != null && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid))
+        );
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidContactRequest(incoming(), docId)
+        && incoming().fromUid == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().fromAlarmEnabled == true
+        && incoming().toAlarmEnabled == true
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && isValidContactRequest(incoming(), docId)
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().memberUids == existing().memberUids
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Recipient accepts or declines pending request
+          (existing().toUid == request.auth.uid
+            && existing().status == 'pending'
+            && incoming().status in ['accepted', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          ||
+          // Sender can re-send a declined request back to pending
+          (existing().fromUid == request.auth.uid
+            && existing().status == 'declined'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          ||
+          // Either side toggles whether they want to send alarms to this contact
+          (existing().status == 'accepted'
+            && incoming().status == 'accepted'
+            && existing().fromUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fromAlarmEnabled', 'updatedAt']))
+          ||
+          (existing().status == 'accepted'
+            && incoming().status == 'accepted'
+            && existing().toUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['toAlarmEnabled', 'updatedAt']))
+        );
+      allow delete: if isSignedIn()
+        && isValidId(docId)
+        && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // 5. SOS alert sessions
+    match /alerts/{alertId} {
+      allow get: if isSignedIn()
+        && isValidId(alertId)
+        && (existing().ownerId == request.auth.uid || isAcceptedContact(existing().ownerId, request.auth.uid));
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(alertId)
+        && isValidAlertSession(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().duressTriggered == false
+        && incoming().audioCount == 0
+        && incoming().startedAt == request.time
+        && !('endedAt' in incoming());
+      allow update: if isSignedIn()
+        && isValidId(alertId)
+        && isValidAlertSession(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status == 'active'
+        && incoming().ownerId == existing().ownerId
+        && incoming().startedAt == existing().startedAt
+        && (
+          (incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lat', 'lng', 'accuracy', 'heading', 'speed', 'batteryLevel', 'updatedAt'
+            ]))
+          ||
+          (incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['audioCount', 'updatedAt']))
+          ||
+          (incoming().status == 'active'
+            && incoming().duressTriggered == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['duressTriggered', 'updatedAt']))
+          ||
+          (incoming().status == 'resolved'
+            && incoming().endedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt']))
+        );
+      allow delete: if false;
+
+      // 5a. GPS trail points
+      match /trail/{pointId} {
+        allow get: if isSignedIn()
+          && isValidId(alertId)
+          && isValidId(pointId)
+          && (
+            existing().ownerId == request.auth.uid
+            || isAcceptedContact(existing().ownerId, request.auth.uid)
+          );
+        allow list: if isSignedIn()
+          && (
+            resource.data.ownerId == request.auth.uid
+            || isAcceptedContact(resource.data.ownerId, request.auth.uid)
+          );
+        allow create: if isSignedIn()
+          && isValidId(alertId)
+          && isValidId(pointId)
+          && isValidTrailPoint(incoming())
+          && exists(/databases/$(database)/documents/alerts/$(alertId))
+          && get(/databases/$(database)/documents/alerts/$(alertId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/alerts/$(alertId)).data.status == 'active';
+        allow update, delete: if false;
+      }
+
+      // 5b. Continuous 1-minute audio chunks
+      match /audioChunks/{chunkId} {
+        allow get: if isSignedIn()
+          && isValidId(alertId)
+          && isValidId(chunkId)
+          && (
+            existing().ownerId == request.auth.uid
+            || isAcceptedContact(existing().ownerId, request.auth.uid)
+          );
+        allow list: if isSignedIn()
+          && (
+            resource.data.ownerId == request.auth.uid
+            || isAcceptedContact(resource.data.ownerId, request.auth.uid)
+          );
+        allow create: if isSignedIn()
+          && isValidId(alertId)
+          && isValidId(chunkId)
+          && isValidAudioChunk(incoming(), alertId)
+          && exists(/databases/$(database)/documents/alerts/$(alertId))
+          && get(/databases/$(database)/documents/alerts/$(alertId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+
+        // 5c. Per-contact listened receipt
+        match /reads/{readerUid} {
+          allow get: if isSignedIn()
+            && isValidId(alertId)
+            && isValidId(chunkId)
+            && isValidId(readerUid)
+            && (
+              readerUid == request.auth.uid
+              || (
+                exists(/databases/$(database)/documents/alerts/$(alertId))
+                && get(/databases/$(database)/documents/alerts/$(alertId)).data.ownerId == request.auth.uid
+              )
+            );
+          allow list: if isSignedIn()
+            && (
+              resource.data.readerUid == request.auth.uid
+              || (
+                exists(/databases/$(database)/documents/alerts/$(alertId))
+                && get(/databases/$(database)/documents/alerts/$(alertId)).data.ownerId == request.auth.uid
+              )
+            );
+          allow create: if isSignedIn()
+            && isValidId(alertId)
+            && isValidId(chunkId)
+            && isValidId(readerUid)
+            && isValidReadReceipt(incoming(), readerUid)
+            && isAcceptedContact(get(/databases/$(database)/documents/alerts/$(alertId)).data.ownerId, request.auth.uid);
+          allow update, delete: if false;
+        }
+      }
+    }
+
+    // 6. UID-scoped alarm call dispatches (strictly requires mutually accepted contact!)
+    match /alertDispatches/{dispatchId} {
+      allow get: if isSignedIn()
+        && isValidId(dispatchId)
+        && (existing().ownerId == request.auth.uid || existing().recipientUid == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.ownerId == request.auth.uid || resource.data.recipientUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(dispatchId)
+        && isValidAlertDispatch(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'ringing'
+        && incoming().duressTriggered == false
+        && incoming().startedAt == request.time
+        && !('acknowledgedAt' in incoming())
+        && !('endedAt' in incoming())
+        && exists(/databases/$(database)/documents/alerts/$(incoming().alertId))
+        && get(/databases/$(database)/documents/alerts/$(incoming().alertId)).data.ownerId == request.auth.uid
+        && get(/databases/$(database)/documents/alerts/$(incoming().alertId)).data.status == 'active'
+        && isAcceptedContact(request.auth.uid, incoming().recipientUid);
+      allow update: if isSignedIn()
+        && isValidId(dispatchId)
+        && isValidAlertDispatch(incoming())
+        && existing().status != 'ended'
+        && incoming().ownerId == existing().ownerId
+        && incoming().alertId == existing().alertId
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().recipientLogin == existing().recipientLogin
+        && incoming().recipientName == existing().recipientName
+        && incoming().startedAt == existing().startedAt
+        && (
+          (existing().ownerId == request.auth.uid && (
+            (incoming().status == existing().status
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'lat', 'lng', 'accuracy', 'heading', 'speed', 'updatedAt'
+              ]))
+            ||
+            (incoming().status == existing().status
+              && incoming().duressTriggered == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['duressTriggered', 'updatedAt']))
+            ||
+            (incoming().status == 'ended'
+              && incoming().endedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedAt', 'updatedAt']))
+          ))
+          ||
+          (existing().recipientUid == request.auth.uid
+            && existing().status == 'ringing'
+            && incoming().status == 'acknowledged'
+            && incoming().acknowledgedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acknowledgedAt', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,499 @@
+{
+  "entities": {
+    "UsernameEntry": {
+      "title": "UsernameEntry",
+      "description": "Unique lowercase @login reservation enabling exact-handle contact lookup without exposing email or listing all users.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "login": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "login", "displayName", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Owning user's profile holding their chosen @login and display name.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "login": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "login", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Private PIN hashes, salt, hold mode, and recording preferences owned by a single user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pinHash": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "pinSalt": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "duressPinHash": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^$|^[a-f0-9]{64}$"
+        },
+        "holdSeconds": {
+          "type": "number",
+          "enum": [0, 1.5, 3]
+        },
+        "alarmSoundEnabled": {
+          "type": "boolean"
+        },
+        "updateIntervalSec": {
+          "type": "number",
+          "enum": [3, 5, 10]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "pinHash",
+        "pinSalt",
+        "duressPinHash",
+        "holdSeconds",
+        "alarmSoundEnabled",
+        "updateIntervalSec",
+        "updatedAt"
+      ]
+    },
+    "ContactRequest": {
+      "title": "ContactRequest",
+      "description": "Mutual contact relationship between two users keyed deterministically as minUid__maxUid.",
+      "type": "object",
+      "properties": {
+        "fromUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromLogin": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "toUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toLogin": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "toName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "memberUids": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "fromAlarmEnabled": {
+          "type": "boolean"
+        },
+        "toAlarmEnabled": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "fromUid",
+        "fromLogin",
+        "fromName",
+        "toUid",
+        "toLogin",
+        "toName",
+        "memberUids",
+        "status",
+        "fromAlarmEnabled",
+        "toAlarmEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AlertSession": {
+      "title": "AlertSession",
+      "description": "Live SOS session controlled by sender and readable by sender or mutually accepted contacts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerLogin": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "resolved"]
+        },
+        "duressTriggered": {
+          "type": "boolean"
+        },
+        "isSimulated": {
+          "type": "boolean"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "accuracy": {
+          "type": "number"
+        },
+        "heading": {
+          "type": "number"
+        },
+        "speed": {
+          "type": "number"
+        },
+        "batteryLevel": {
+          "type": "number"
+        },
+        "notifiedCount": {
+          "type": "number"
+        },
+        "audioCount": {
+          "type": "number"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "ownerLogin",
+        "status",
+        "duressTriggered",
+        "isSimulated",
+        "lat",
+        "lng",
+        "accuracy",
+        "notifiedCount",
+        "audioCount",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "TrailPoint": {
+      "title": "TrailPoint",
+      "description": "Single recorded GPS breadcrumb belonging to an AlertSession.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "accuracy": {
+          "type": "number"
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "lat", "lng", "accuracy", "recordedAt"]
+    },
+    "AudioChunk": {
+      "title": "AudioChunk",
+      "description": "One-minute continuous audio recording chunk uploaded once under the alert session.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "alertId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "mimeType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "audioData": {
+          "type": "string",
+          "maxLength": 900000
+        },
+        "recordedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "alertId",
+        "chunkIndex",
+        "mimeType",
+        "durationSec",
+        "audioData",
+        "recordedAt"
+      ]
+    },
+    "AudioReadReceipt": {
+      "title": "AudioReadReceipt",
+      "description": "Per-recipient listened receipt for an audio chunk.",
+      "type": "object",
+      "properties": {
+        "readerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "readerLogin": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "listenedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["readerUid", "readerLogin", "listenedAt"]
+    },
+    "AlertDispatch": {
+      "title": "AlertDispatch",
+      "description": "Per-recipient real-time alarm call and live coordinate feed strictly bound to an accepted contact UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerLogin": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "alertId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientLogin": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "recipientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ringing", "acknowledged", "ended"]
+        },
+        "duressTriggered": {
+          "type": "boolean"
+        },
+        "isSimulated": {
+          "type": "boolean"
+        },
+        "lat": {
+          "type": "number"
+        },
+        "lng": {
+          "type": "number"
+        },
+        "accuracy": {
+          "type": "number"
+        },
+        "heading": {
+          "type": "number"
+        },
+        "speed": {
+          "type": "number"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "acknowledgedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerName",
+        "ownerLogin",
+        "alertId",
+        "recipientUid",
+        "recipientLogin",
+        "recipientName",
+        "status",
+        "duressTriggered",
+        "isSimulated",
+        "lat",
+        "lng",
+        "accuracy",
+        "startedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/usernames/{login}": {
+      "schema": { "$ref": "#/entities/UsernameEntry" },
+      "description": "Unique lowercase @login lookup table (exact get only, no listing)."
+    },
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner profile storing chosen @login and display name."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Private PIN hash, hold mode, and alarm preferences."
+    },
+    "/contactRequests/{pairId}": {
+      "schema": { "$ref": "#/entities/ContactRequest" },
+      "description": "Mutual contact requests & accepted relationships keyed by sorted UID pair."
+    },
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertSession" },
+      "description": "Live SOS sessions readable by owner or mutually accepted contacts."
+    },
+    "/alerts/{alertId}/trail/{pointId}": {
+      "schema": { "$ref": "#/entities/TrailPoint" },
+      "description": "GPS breadcrumbs recorded under an AlertSession."
+    },
+    "/alerts/{alertId}/audioChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AudioChunk" },
+      "description": "One-minute continuous emergency audio chunks."
+    },
+    "/alerts/{alertId}/audioChunks/{chunkId}/reads/{readerUid}": {
+      "schema": { "$ref": "#/entities/AudioReadReceipt" },
+      "description": "Per-contact listened timestamp for each audio chunk."
+    },
+    "/alertDispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/AlertDispatch" },
+      "description": "UID-scoped alarm call dispatch and live coordinates strictly gated to mutually accepted contacts."
+    }
+  }
+}

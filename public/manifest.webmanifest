@@ -1,0 +1,10 @@
+{
+  "name": "Маяк SOS",
+  "short_name": "Маяк SOS",
+  "description": "Экстренная кнопка SOS с контактами, PIN-кодом и живой геопозицией",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F7F5",
+  "theme_color": "#D92D20",
+  "lang": "ru"
+}

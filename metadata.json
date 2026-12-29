@@ -1,0 +1,6 @@
+{
+  "name": "Маяк SOS",
+  "description": "Экстренная кнопка SOS с контактами, защитой PIN-кодом, громким звонком тревоги и передачей живой геолокации в реальном времени.",
+  "requestFramePermissions": ["geolocation", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
