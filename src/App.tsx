@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  onIdTokenChanged,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   Mic,
   MicOff,
@@ -25,8 +31,10 @@ import { ContinuousAudioRecorder, type RecordedAudioChunk } from './lib/audioRec
 import {
   attachNativeBackButton,
   clearIncomingAlarmNotification,
-  notifyIncomingAlarm,
   requestNativePermissions,
+  stopNativeAlarm,
+  stopNativeSosMonitor,
+  syncNativeSosMonitor,
   watchGeoPosition,
 } from './lib/nativeBridge';
 import {
@@ -152,6 +160,20 @@ function MainApp() {
     });
     return () => unsub();
   }, []);
+
+  // Keep native Android background SOS monitor synced with Firebase Auth token rotation
+  useEffect(() => {
+    if (!authReady) return;
+    const soundEnabled = settings?.alarmSoundEnabled ?? true;
+    const unsubToken = onIdTokenChanged(auth, (nextUser) => {
+      if (nextUser) {
+        void syncNativeSosMonitor(nextUser, soundEnabled);
+      } else {
+        void stopNativeSosMonitor();
+      }
+    });
+    return () => unsubToken();
+  }, [authReady, settings?.alarmSoundEnabled]);
 
   // 1s UI timer for elapsed duration & audio chunk countdown
   useEffect(() => {
@@ -383,14 +405,14 @@ function MainApp() {
     [incomingDispatches]
   );
 
-  // Sync native high-priority alarm notification on Android when ringing
+  // Stop native alarm loop once a previously ringing dispatch ends (never prematurely on initial mount)
+  const hadRingingRef = useRef(false);
   useEffect(() => {
     if (ringingDispatch) {
-      void notifyIncomingAlarm(
-        `${ringingDispatch.ownerName} (@${ringingDispatch.ownerLogin})`,
-        formatCoords(ringingDispatch.lat, ringingDispatch.lng)
-      );
-    } else {
+      hadRingingRef.current = true;
+    } else if (hadRingingRef.current) {
+      hadRingingRef.current = false;
+      void stopNativeAlarm();
       void clearIncomingAlarmNotification();
     }
   }, [ringingDispatch?.id]);
@@ -431,6 +453,7 @@ function MainApp() {
   const handleSignOut = async () => {
     recorderRef.current?.stop();
     recorderRef.current = null;
+    await stopNativeSosMonitor();
     await signOut(auth);
     setTab('sos');
     setDuressMasked(false);
@@ -502,6 +525,9 @@ function MainApp() {
   };
 
   const handleAcknowledgeIncoming = async (dispatch: AlertDispatch) => {
+    hadRingingRef.current = false;
+    void stopNativeAlarm();
+    void clearIncomingAlarmNotification();
     try {
       await acknowledgeDispatch(dispatch.id);
       setSelectedCallId(dispatch.id);

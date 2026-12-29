@@ -1,10 +1,47 @@
 import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Geolocation } from '@capacitor/geolocation';
 import { LocalNotifications } from '@capacitor/local-notifications';
+import type { User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { GeoFix } from '../types';
 
 const ALARM_NOTIFICATION_ID = 911001;
+
+interface SosMonitorPluginInterface {
+  start(options: {
+    projectId: string;
+    databaseId: string;
+    apiKey: string;
+    uid: string;
+    idToken: string;
+    refreshToken: string;
+    soundEnabled: boolean;
+  }): Promise<void>;
+  updateTokens(options: {
+    idToken?: string;
+    refreshToken?: string;
+    soundEnabled?: boolean;
+  }): Promise<void>;
+  stop(): Promise<void>;
+  stopAlarm(): Promise<void>;
+  getStatus(): Promise<{
+    running: boolean;
+    ignoringBattery: boolean;
+    canFullScreen: boolean;
+  }>;
+  openBatterySettings(): Promise<{ ignoring: boolean }>;
+  openFullScreenSettings(): Promise<void>;
+}
+
+const SosMonitor = registerPlugin<SosMonitorPluginInterface>('SosMonitor');
+let monitorStartedForUid: string | null = null;
+
+export interface NativeMonitorStatus {
+  running: boolean;
+  ignoringBattery: boolean;
+  canFullScreen: boolean;
+}
 
 export function isNativeApp(): boolean {
   return Capacitor.isNativePlatform();
@@ -21,6 +58,83 @@ export async function requestNativePermissions(): Promise<void> {
     await LocalNotifications.requestPermissions();
   } catch {
     // Ignore if user declines
+  }
+}
+
+export async function syncNativeSosMonitor(
+  user: User,
+  soundEnabled: boolean
+): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    const idToken = await user.getIdToken();
+    const refreshToken = user.refreshToken;
+    if (!refreshToken) return;
+
+    if (monitorStartedForUid === user.uid) {
+      await SosMonitor.updateTokens({ idToken, refreshToken, soundEnabled });
+      return;
+    }
+
+    await SosMonitor.start({
+      projectId: firebaseConfig.projectId,
+      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+      apiKey: firebaseConfig.apiKey,
+      uid: user.uid,
+      idToken,
+      refreshToken,
+      soundEnabled,
+    });
+    monitorStartedForUid = user.uid;
+  } catch {
+    // Plugin may be unavailable in older APK builds
+  }
+}
+
+export async function stopNativeSosMonitor(): Promise<void> {
+  monitorStartedForUid = null;
+  if (!isNativeApp()) return;
+  try {
+    await SosMonitor.stop();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function stopNativeAlarm(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await SosMonitor.stopAlarm();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function getNativeMonitorStatus(): Promise<NativeMonitorStatus | null> {
+  if (!isNativeApp()) return null;
+  try {
+    return await SosMonitor.getStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestBatteryOptimizationExemption(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  try {
+    const res = await SosMonitor.openBatterySettings();
+    return Boolean(res?.ignoring);
+  } catch {
+    return false;
+  }
+}
+
+export async function openFullScreenIntentSettings(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await SosMonitor.openFullScreenSettings();
+  } catch {
+    // Ignore
   }
 }
 

@@ -1,7 +1,14 @@
-import { useState, type FormEvent } from 'react';
-import { AtSign, Check, Lock, LogOut, Shield, Volume2 } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { AtSign, BatteryCharging, Check, Lock, LogOut, Shield, Smartphone, Volume2 } from 'lucide-react';
 import { alarmAudio } from '../lib/alarmAudio';
 import { generateSalt, hashPin, isValidPinFormat } from '../lib/crypto';
+import {
+  getNativeMonitorStatus,
+  isNativeApp,
+  openFullScreenIntentSettings,
+  requestBatteryOptimizationExemption,
+  type NativeMonitorStatus,
+} from '../lib/nativeBridge';
 import type { UserProfile, UserSettings } from '../types';
 
 interface SettingsViewProps {
@@ -37,6 +44,29 @@ export function SettingsView({
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [nativeStatus, setNativeStatus] = useState<NativeMonitorStatus | null>(null);
+  const nativeMode = isNativeApp();
+
+  useEffect(() => {
+    if (!nativeMode) return;
+    let active = true;
+    const refresh = () => {
+      getNativeMonitorStatus()
+        .then((s) => {
+          if (active && s) setNativeStatus(s);
+        })
+        .catch(() => {});
+    };
+    refresh();
+    const onFocus = () => refresh();
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [nativeMode]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -259,6 +289,44 @@ export function SettingsView({
             </button>
           </div>
         </div>
+
+        {nativeMode && (
+          <div className="lg:col-span-2 bg-surface border border-line rounded-3xl p-6 space-y-4">
+            <div className="flex items-center gap-2 text-lg font-bold text-ink">
+              <Smartphone className="w-5 h-5 text-ink" />
+              Приём тревоги при закрытом приложении
+            </div>
+            <p className="text-sm text-muted leading-relaxed">
+              Чтобы сигнал и сирена приходили даже после закрытия приложения, отключите экономию батареи для «Маяк SOS» и разрешите показ поверх экрана блокировки.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  await requestBatteryOptimizationExemption();
+                  const next = await getNativeMonitorStatus();
+                  if (next) setNativeStatus(next);
+                }}
+                className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-canvas border border-line text-sm font-semibold text-ink hover:bg-line/60 transition-colors cursor-pointer"
+              >
+                <BatteryCharging className={`w-4 h-4 ${nativeStatus?.ignoringBattery ? 'text-safe' : 'text-signal'}`} />
+                {nativeStatus?.ignoringBattery ? 'Батарея без ограничений' : 'Отключить экономию батареи'}
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await openFullScreenIntentSettings();
+                  const next = await getNativeMonitorStatus();
+                  if (next) setNativeStatus(next);
+                }}
+                className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-xl bg-canvas border border-line text-sm font-semibold text-ink hover:bg-line/60 transition-colors cursor-pointer"
+              >
+                <Shield className={`w-4 h-4 ${nativeStatus?.canFullScreen !== false ? 'text-safe' : 'text-signal'}`} />
+                {nativeStatus?.canFullScreen === false ? 'Разрешить поверх блокировки' : 'Экран блокировки настроен'}
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="lg:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="min-h-[24px]">
